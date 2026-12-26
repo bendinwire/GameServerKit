@@ -45,6 +45,10 @@ public struct IdentityRoutes: RouteCollection {
         // Choosing your own secret word: a live "is it free?" while typing, and the claim.
         api.get("word", "check", use: checkWord)
         api.post("word", use: claimWord)
+        // Name + birthday instead of the word: setting it, a rename, and signing in with it.
+        api.post("birthday", use: setBirthday)
+        api.post("birthday", "name", use: noteBirthdayName)
+        api.post("birthday", "redeem", use: redeemBirthday)
         if let words, let game {
             // File this game's existing words in the shared list, so the other game sees them
             // as taken and a word typed there can find its way here.
@@ -68,6 +72,8 @@ public struct IdentityRoutes: RouteCollection {
         public let keys: [String]
         /// The person's permanent link code, once they have one.
         public let code: String?
+        /// "MM/DD", once they have set one. Only ever sent to the record's own devices.
+        public var birthday: String? = nil
     }
 
     public struct LinkCodeRequest: Content { public let key: String }
@@ -125,19 +131,23 @@ public struct IdentityRoutes: RouteCollection {
         return await status(for: key)
     }
 
-    private func status(for key: String) async -> LinkStatus {
+    func status(for key: String) async -> LinkStatus {
         let identity = await identities.identity(for: key)
         let code: String?
         if let identity { code = await syncedCode(identity) } else { code = nil }
+        var birthday: String?
+        if let identity, let words, let game {
+            birthday = BirthdaySignIn.display(await words.birthday(game: game, identity: identity.id))
+        }
         // "Linked" means more than one device; an identity of one exists only to hold a code.
         return LinkStatus(linked: (identity?.keys.count ?? 1) > 1, devices: identity?.keys.count ?? 1,
-                          keys: identity?.keys ?? [key], code: code)
+                          keys: identity?.keys ?? [key], code: code, birthday: birthday)
     }
 
     /// This identity's word, after squaring this game's copy with the shared list: the person may
     /// have picked a new word in the other game since, and that one wins. A word the shared list
     /// has never seen (minted here since startup) is filed in it.
-    private func syncedCode(_ identity: PlayerIdentity) async -> String? {
+    func syncedCode(_ identity: PlayerIdentity) async -> String? {
         guard let words, let game else { return identity.linkCode }
         if let entry = await words.entry(game: game, identity: identity.id, preferring: identity.linkCode) {
             if entry.word != identity.linkCode { await identities.setCode(entry.word, forIdentity: identity.id) }
@@ -241,7 +251,12 @@ public struct IdentityRoutes: RouteCollection {
         if words != nil { try await WordAttemptLimiter.shared.allow(req, bucket: "redeem", perMinute: 20) }
         let body = try req.content.decode(RedeemRequest.self)
         let key = try requiredKey(body.key)
-        let code = body.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return try await redeem(code: body.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), key: key)
+    }
+
+    /// Joins `key` to the record `code` names: a word, or an older one-time code. Shared by the
+    /// word and the birthday sign-in, which finds the word for the person and comes through here.
+    func redeem(code: String, key: String) async throws -> RedeemResponse {
         // A permanent code first (on the identity); the one-time store is still consulted for
         // clients that have not moved over yet.
         let issuedFor: String
@@ -316,7 +331,7 @@ public struct IdentityRoutes: RouteCollection {
         return await NetDiagnostics.shared.recent(limit: max(1, min(limit, 300)))
     }
 
-    private func requiredKey(_ raw: String?) throws -> String {
+    func requiredKey(_ raw: String?) throws -> String {
         guard let key = PlayerKeys.sanitized(raw) else { throw Abort(.badRequest, reason: "key is required") }
         return key
     }

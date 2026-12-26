@@ -22,12 +22,24 @@ public struct SecretWordEntry: Codable, Equatable, Sendable {
     /// entry written without it decodes.
     public var localOnly: Bool?
     public var updatedAt: String
+    /// The person's birthday as "MM-DD" (no year), for signing in with name + birthday. Kept on
+    /// the word's entry so it follows the person everywhere the word does: both games, a renamed
+    /// word, a merge. Never sent to anyone but the record's own devices. Optional so an entry
+    /// written without it decodes.
+    public var birthday: String?
+    /// Every name (normalized, see `BirthdaySignIn.normalizeAlias`) this person has played
+    /// under since setting a birthday, oldest first. Any of them works with the birthday, so a
+    /// rename does not lock anyone out.
+    public var aliases: [String]?
 
-    public init(word: String, owners: [String: UUID], localOnly: Bool? = nil, updatedAt: String) {
+    public init(word: String, owners: [String: UUID], localOnly: Bool? = nil, updatedAt: String,
+                birthday: String? = nil, aliases: [String]? = nil) {
         self.word = word
         self.owners = owners
         self.localOnly = localOnly
         self.updatedAt = updatedAt
+        self.birthday = birthday
+        self.aliases = aliases
     }
 }
 
@@ -171,6 +183,16 @@ public actor SecretWordRegistry {
     public func claim(_ word: String, game: String, identity: UUID) -> ClaimOutcome {
         var outcome = ClaimOutcome.taken
         mutate { entries in
+            // Whatever birthday this record had rides along to the new word.
+            let carried = entries.first { $0.owners[game] == identity && $0.birthday != nil }
+            defer {
+                if case .claimed(let claimed) = outcome, let carried,
+                   let i = entries.firstIndex(where: { $0.word == claimed.word }), entries[i].birthday == nil {
+                    entries[i].birthday = carried.birthday
+                    entries[i].aliases = carried.aliases
+                    outcome = .claimed(entries[i])
+                }
+            }
             let mine = entries.firstIndex { $0.owners[game] == identity }
             if let holder = entries.firstIndex(where: { $0.word == word }) {
                 guard holder == mine else { return }
@@ -253,6 +275,62 @@ public actor SecretWordRegistry {
                 if entries[i].owners.isEmpty { entries.remove(at: i) }
             }
         }
+    }
+
+    // MARK: Birthdays
+
+    /// This game's record's birthday ("MM-DD"), if any of its words carries one.
+    public func birthday(game: String, identity: UUID) -> String? {
+        read().first { $0.owners[game] == identity && $0.birthday != nil }?.birthday
+    }
+
+    /// Sets (or, with nil, clears) the birthday on every word naming this record, and files
+    /// `alias` as a name it can be signed into with. False when the record has no word yet.
+    @discardableResult
+    public func setBirthday(_ birthday: String?, alias: String?, game: String, identity: UUID) -> Bool {
+        var found = false
+        mutate { entries in
+            for i in entries.indices where entries[i].owners[game] == identity {
+                found = true
+                entries[i].birthday = birthday
+                entries[i].aliases = birthday == nil ? nil : Self.adding(alias, to: entries[i].aliases)
+                entries[i].updatedAt = Self.now()
+            }
+        }
+        return found
+    }
+
+    /// Files another name for a record that has a birthday: the person renamed themselves.
+    public func addAlias(_ alias: String, game: String, identity: UUID) {
+        mutate { entries in
+            for i in entries.indices where entries[i].owners[game] == identity && entries[i].birthday != nil {
+                let updated = Self.adding(alias, to: entries[i].aliases)
+                if updated != entries[i].aliases {
+                    entries[i].aliases = updated
+                    entries[i].updatedAt = Self.now()
+                }
+            }
+        }
+    }
+
+    /// Every entry whose birthday and one of whose names match. Several entries can be one
+    /// person (a merged record keeps both halves' words); `BirthdaySignIn.people` groups them.
+    public func birthdayMatches(alias: String, birthday: String) -> [SecretWordEntry] {
+        guard !alias.isEmpty else { return [] }
+        return read().filter { $0.birthday == birthday && ($0.aliases ?? []).contains(alias) }
+    }
+
+    /// The most names a record keeps: enough for a few renames, few enough that one record
+    /// cannot squat on every name at the table.
+    static let maxAliases = 6
+
+    private static func adding(_ alias: String?, to aliases: [String]?) -> [String]? {
+        var list = aliases ?? []
+        guard let alias, !alias.isEmpty else { return list.isEmpty ? nil : list }
+        list.removeAll { $0 == alias }
+        list.append(alias)
+        if list.count > maxAliases { list.removeFirst(list.count - maxAliases) }
+        return list
     }
 
     // MARK: File
