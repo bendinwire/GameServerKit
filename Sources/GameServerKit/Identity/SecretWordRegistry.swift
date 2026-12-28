@@ -320,6 +320,12 @@ public actor SecretWordRegistry {
         return read().filter { $0.birthday == birthday && ($0.aliases ?? []).contains(alias) }
     }
 
+    /// Whether anyone signs in with [alias] plus a birthday, in any game.
+    public func aliasHasBirthday(_ alias: String) -> Bool {
+        guard !alias.isEmpty else { return false }
+        return read().contains { $0.birthday != nil && ($0.aliases ?? []).contains(alias) }
+    }
+
     /// The most names a record keeps: enough for a few renames, few enough that one record
     /// cannot squat on every name at the table.
     static let maxAliases = 6

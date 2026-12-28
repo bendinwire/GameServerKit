@@ -49,6 +49,7 @@ public struct IdentityRoutes: RouteCollection {
         api.post("birthday", use: setBirthday)
         api.post("birthday", "name", use: noteBirthdayName)
         api.post("birthday", "redeem", use: redeemBirthday)
+        api.get("birthday", "name", use: nameHasBirthday)
         if let words, let game {
             // File this game's existing words in the shared list, so the other game sees them
             // as taken and a word typed there can find its way here.
