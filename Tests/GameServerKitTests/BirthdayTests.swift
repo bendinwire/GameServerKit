@@ -133,3 +133,28 @@ private func post(_ game: Game, _ path: String, _ body: [String: String], ip: St
     #expect(BirthdaySignIn.people([one, two]).count == 1)
     #expect(BirthdaySignIn.people([one, other, two]).count == 2)
 }
+
+/// The sign-in sheet hides the secret word for a name that signs in with a birthday, and a
+/// brand-new name + birthday becomes a new player (a fresh key, then birthday) on no match.
+@Test func nameCheckAndANewPlayerByBirthday() async throws {
+    let words = scratch("shared-new")
+    let swoop = try await makeGame("swoop", words: words)
+    let qf = try await makeGame("quadfecta", words: words)
+    defer { Task { try? await swoop.app.asyncShutdown(); try? await qf.app.asyncShutdown() } }
+    struct Check: Codable { let hasBirthday: Bool }
+    func check(_ game: Game, _ name: String) async throws -> Bool {
+        var out = false
+        try await game.app.test(.GET, "api/v1/birthday/name?name=\(name)", beforeRequest: { req async throws in
+            req.headers.replaceOrAdd(name: "X-Forwarded-For", value: UUID().uuidString)
+        }) { res async throws in out = try res.content.decode(Check.self).hasBirthday }
+        return out
+    }
+    #expect(try await check(swoop, "Gwen") == false)
+    // Gwen is new: no match, so the sheet starts her as a new player with that birthday.
+    #expect(try await post(swoop, "api/v1/birthday/redeem", ["key": "gwen-mac", "name": "Gwen", "birthday": "05/30"]).0 == .notFound)
+    #expect(try await post(swoop, "api/v1/birthday", ["key": "gwen-mac", "name": "Gwen", "birthday": "05/30"]).0 == .ok)
+    #expect(try await check(swoop, "gwen!") == true)
+    // And in the other game.
+    #expect(try await check(qf, "Gwen") == true)
+    #expect(try await post(qf, "api/v1/birthday/redeem", ["key": "gwen-ipad", "name": "Gwen", "birthday": "5/30"]).0 == .ok)
+}

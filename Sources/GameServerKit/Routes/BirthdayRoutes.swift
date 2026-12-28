@@ -198,5 +198,19 @@ extension IdentityRoutes {
         return try await redeem(code: word, key: key)
     }
 
+    public struct BirthdayNameCheck: Content {
+        /// Someone signs in with this name and a birthday, so the sign-in sheet can hide the
+        /// secret word field. Says nothing about whose record or which birthday.
+        public let hasBirthday: Bool
+    }
+
+    /// Asked while the name is typed in the sign-in sheet.
+    func nameHasBirthday(req: Request) async throws -> BirthdayNameCheck {
+        guard let words else { throw Abort(.notFound) }
+        try await WordAttemptLimiter.shared.allow(req, bucket: "birthday-name", perMinute: 60)
+        let alias = BirthdaySignIn.normalizeAlias((try? req.query.get(String.self, at: "name")) ?? "")
+        return BirthdayNameCheck(hasBirthday: await words.aliasHasBirthday(alias))
+    }
+
     static let noMatch = "That name and birthday don't match anyone. Check both, or use your secret word."
 }
